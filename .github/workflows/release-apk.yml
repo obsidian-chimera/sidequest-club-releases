@@ -1,0 +1,58 @@
+name: Publish Android APK
+
+on:
+  push:
+    branches: ['incoming/v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-android-releases
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'obsidian-chimera/sidequest-club-releases'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the verified APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#incoming/}"
+          [[ "$tag" =~ ^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]]
+          apk="Sidequest-Club-${tag#v}.apk"
+          cd "$RUNNER_TEMP"
+          for file in "$apk" "$apk.sha256"; do
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/dist/$file?ref=$GITHUB_SHA" > "$file"
+          done
+          read -r expected _ < "$apk.sha256"
+          read -r actual _ < <(sha256sum "$apk")
+          [[ "$expected" == "$actual" ]]
+
+          apksigner="$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          signer="$("$apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}')"
+          [[ "$signer" == '2d51de77998c604186a022951d3fe3afdac785773a7fdb1ceb83d4642eb2e775' ]]
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            existing="$(mktemp -d)"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$existing" \
+              --pattern "$apk" --pattern "$apk.sha256"
+            cmp "$apk" "$existing/$apk"
+            cmp "$apk.sha256" "$existing/$apk.sha256"
+            exit 0
+          fi
+
+          newest="$({
+            gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 100 --json tagName --jq '.[].tagName'
+            printf '%s\n' "$tag"
+          } | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)"
+          latest=false
+          if [[ "$newest" == "$tag" ]]; then latest=true; fi
+          gh release create "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" \
+            --target main --latest="$latest" --title "Sidequest Club ${tag#v}" \
+            --notes 'Install the signed APK over your existing Sidequest Club app. Android will ask you to confirm the installation.'
