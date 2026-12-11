@@ -25,9 +25,10 @@ jobs:
           [[ "$tag" =~ ^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]]
           apk="Sidequest-Club-${tag#v}.apk"
           cd "$RUNNER_TEMP"
+          git init -q staged-assets
+          git -C staged-assets fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           for file in "$apk" "$apk.sha256"; do
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/dist/$file?ref=$GITHUB_SHA" > "$file"
+            git -C staged-assets show "FETCH_HEAD:dist/$file" > "$file"
           done
           read -r expected _ < "$apk.sha256"
           read -r actual _ < <(sha256sum "$apk")
